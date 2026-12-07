@@ -40,12 +40,16 @@ button:focus-visible{outline:3px solid white}
 .activity{overflow-wrap:anywhere;white-space:pre-wrap;border-bottom:1px solid #38516d;padding:8px 0}
 #activity{max-height:420px;overflow:auto}
 #history{overflow-wrap:anywhere;white-space:pre-wrap}
+#buildstatus{font-size:13px;overflow-wrap:anywhere}
+.build-actions{display:flex;gap:9px;flex-wrap:wrap;margin:10px 0}
+#movebox{margin:12px 0}
+button:disabled{opacity:.45;cursor:default}
 </style>
 </head>
 <body>
 <main>
 <h1>LIFE OS</h1>
-<small>PERSONAL OPERATING SYSTEM · v1.1.3</small>
+<small>PERSONAL OPERATING SYSTEM · v1.1.4</small>
 <section>
 <label for="date">記録日 / Date</label>
 <input type="date" id="date">
@@ -54,7 +58,6 @@ button:focus-visible{outline:3px solid white}
 <progress id="bar" max="100" value="0"></progress>
 <p id="count"></p>
 </section>
-
 <section>
 <h2>Today's Tasks</h2>
 <div id="tasks"></div>
@@ -63,24 +66,37 @@ button:focus-visible{outline:3px solid white}
 <button>Add</button>
 </form>
 </section>
-
 <section>
 <h2>100 Days of Building</h2>
 <p id="buildcount"></p>
 <div id="grid" class="grid"></div>
 <p>Nov 30, 2026 — Mar 9, 2027</p>
+<label for="builddate">Daily Build Date / 開発日誌の日付</label>
+<input type="date" id="builddate">
+<p id="buildtarget"></p>
 <label for="log">Daily Build</label>
 <textarea id="log" placeholder="Project, what I learned, and links…"></textarea>
+<div class="build-actions">
 <button id="save">Save</button>
+<button id="move" class="del">Move Date</button>
+<button id="deletebuild" class="del">Delete</button>
+</div>
+<div id="movebox" hidden>
+<label for="moveto">Move to / 移動先の日付</label>
+<input type="date" id="moveto">
+<div class="build-actions">
+<button id="confirmmove">Confirm Move</button>
+<button id="cancelmove" class="del">Cancel</button>
+</div>
+</div>
+<p id="buildstatus" role="status"></p>
 <div id="history"></div>
 </section>
-
 <section>
 <h2>Activity Log</h2>
 <small>All times are local</small>
 <div id="activity"></div>
 </section>
-
 <section>
 <h2>Settings</h2>
 <button id="export">Export Backup</button>
@@ -92,275 +108,314 @@ button:focus-visible{outline:3px solid white}
 <small>Your data is stored locally. Export backups regularly to keep your records safe.</small>
 </section>
 </main>
-
 <script>
 const $=id=>document.getElementById(id);
 const key='life-os-v1';
 const start='2026-11-30';
 let data={days:{},logs:{}};
-
+let storedRaw=null,blocked=false;
+const object=x=>x&&typeof x==='object'&&!Array.isArray(x);
 function valid(x){
-return x&&x.days&&x.logs&&
-Object.values(x.days).every(a=>
-Array.isArray(a)&&a.every(t=>
-t&&typeof t.text==='string'&&typeof t.done==='boolean'))&&
-Object.values(x.logs).every(v=>typeof v==='string')&&
-(!('activity' in x)||(Array.isArray(x.activity)&&
-x.activity.every(e=>e&&typeof e.at==='string'&&
-typeof e.type==='string'&&typeof e.detail==='string'&&
-Number.isFinite(Date.parse(e.at)))));
+ return object(x)&&object(x.days)&&object(x.logs)&&
+ Object.values(x.days).every(a=>Array.isArray(a)&&a.every(t=>
+ t&&typeof t.text==='string'&&typeof t.done==='boolean'))&&
+ Object.values(x.logs).every(v=>typeof v==='string')&&
+ (!('activity' in x)||(Array.isArray(x.activity)&&
+ x.activity.every(e=>e&&typeof e.at==='string'&&
+ typeof e.type==='string'&&typeof e.detail==='string'&&
+ Number.isFinite(Date.parse(e.at)))));
 }
-
 try{
-const raw=localStorage.getItem(key);
-if(raw){
-const x=JSON.parse(raw);
-if(valid(x))data=x;
-}
+ storedRaw=localStorage.getItem(key);
+ if(storedRaw!==null){
+  const x=JSON.parse(storedRaw);
+  if(!valid(x))throw Error();
+  data=x;
+ }
 }catch(e){
-$('status').textContent='Unable to load saved data.';
+ blocked=true;
+ $('status').textContent='Unable to load saved data. Existing storage has not been changed.';
 }
-
-function events(){
-return Array.isArray(data.activity)?data.activity:(data.activity=[]);
+function events(x=data){
+ return Array.isArray(x.activity)?x.activity:(x.activity=[]);
 }
-
-function record(type,detail,date=$('date').value){
-events().push({
-at:new Date().toISOString(),
-date,type,detail
-});
+function record(x,type,detail,date=$('date').value){
+ events(x).push({at:new Date().toISOString(),date,type,detail});
 }
-
 function showActivity(){
-const el=$('activity');
-el.replaceChildren();
-events().slice().reverse().forEach(e=>{
-const p=document.createElement('div');
-p.className='activity';
-p.textContent=new Date(e.at).toLocaleString('en-US')+
-' · '+e.type+'\n'+(e.date||'')+' '+e.detail;
-el.append(p);
-});
+ const el=$('activity');
+ el.replaceChildren();
+ (data.activity||[]).slice().reverse().forEach(e=>{
+  const p=document.createElement('div');
+  p.className='activity';
+  p.textContent=new Date(e.at).toLocaleString('en-US')+
+  ' · '+e.type+'\n'+(e.date||'')+' '+e.detail;
+  el.append(p);
+ });
 }
-
-function persist(){
-try{
-localStorage.setItem(key,JSON.stringify(data));
-$('status').textContent='All changes saved';
-}catch(e){
-$('status').textContent='Unable to save. Please export a backup.';
+function persist(next){
+ try{
+  if(blocked)throw Error('Saved data is unavailable. No changes written.');
+  if(localStorage.getItem(key)!==storedRaw)
+   throw Error('Data changed in another window. Reopen LIFE OS before saving.');
+  const raw=JSON.stringify(next);
+  localStorage.setItem(key,raw);
+  storedRaw=raw;
+  data=next;
+  $('status').textContent='All changes saved';
+  return true;
+ }catch(e){
+  $('status').textContent='Unable to save. '+e.message;
+  alert($('status').textContent);
+  return false;
+ }
 }
+function update(fn){
+ const next=JSON.parse(JSON.stringify(data));
+ fn(next);
+ return persist(next);
 }
-
 function today(){
-const d=new Date();
-return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+ const d=new Date();
+ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
-
 function number(d){
-return Math.round((Date.parse(d)-Date.parse(start))/86400000)+1;
+ return Math.round((Date.parse(d)-Date.parse(start))/86400000)+1;
 }
-
-function current(){
-const d=$('date').value;
-return data.days[d]??(data.days[d]=[
-'Health & Fitness',
-'Work & Career',
-'Learning',
-'Personal Projects',
-'Plan for Tomorrow'
-].map(text=>({text,done:false})));
+function validDate(d){
+ return /^\d{4}-\d{2}-\d{2}$/.test(d)&&
+ Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
 }
-
+function current(x=data){
+ const d=$('date').value;
+ return x.days[d]??(x.days[d]=[
+ 'Health & Fitness','Work & Career','Learning',
+ 'Personal Projects','Plan for Tomorrow'
+ ].map(text=>({text,done:false})));
+}
 const pencil='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16 4a2.8 2.8 0 0 1 4 4L9 19l-5 1 1-5Z"/></svg>';
-
 const trash='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V3h8v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>';
-
 function render(){
-const d=$('date').value;
-const n=number(d);
-const a=current();
-
-$('day').textContent=n>=1&&n<=100?
-'DAY '+String(n).padStart(3,'0'):
-'Outside the challenge period';
-
-const done=a.filter(t=>t.done).length;
-const p=a.length?Math.round(done/a.length*100):0;
-
-$('pct').textContent=p+'%';
-$('bar').value=p;
-$('count').textContent=done+' of '+a.length+' completed';
-
-$('tasks').replaceChildren();
-
-a.forEach((t,i)=>{
-const r=document.createElement('div');
-r.className='row';
-
-const c=document.createElement('input');
-c.type='checkbox';
-c.checked=t.done;
-c.setAttribute('aria-label',t.text);
-c.onchange=()=>{
-t.done=c.checked;
-record(t.done?'Completed':'Marked incomplete',t.text);
-persist();
-render();
-};
-
-const s=document.createElement('span');
-s.textContent=t.text;
-s.className=t.done?'done':'';
-
-const edit=document.createElement('button');
-edit.className='del iconbtn';
-edit.innerHTML=pencil;
-edit.title='Edit';
-edit.setAttribute('aria-label','Edit '+t.text);
-
-edit.onclick=()=>{
-const v=prompt('Edit task',t.text);
-if(v===null)return;
-const name=v.trim();
-if(!name||name===t.text)return;
-if(name.length>200){
-alert('Please use 200 characters or fewer.');
-return;
+ const d=$('date').value;
+ const n=number(d);
+ const a=current();
+ $('day').textContent=n>=1&&n<=100?
+ 'DAY '+String(n).padStart(3,'0'):'Outside the challenge period';
+ const done=a.filter(t=>t.done).length;
+ const p=a.length?Math.round(done/a.length*100):0;
+ $('pct').textContent=p+'%';
+ $('bar').value=p;
+ $('count').textContent=done+' of '+a.length+' completed';
+ $('tasks').replaceChildren();
+ a.forEach((t,i)=>{
+  const r=document.createElement('div');
+  r.className='row';
+  const c=document.createElement('input');
+  c.type='checkbox';
+  c.checked=t.done;
+  c.setAttribute('aria-label',t.text);
+  c.onchange=()=>{
+   update(x=>{
+    current(x)[i].done=c.checked;
+    record(x,c.checked?'Completed':'Marked incomplete',t.text);
+   });
+   render();
+  };
+  const s=document.createElement('span');
+  s.textContent=t.text;
+  s.className=t.done?'done':'';
+  const edit=document.createElement('button');
+  edit.className='del iconbtn';
+  edit.innerHTML=pencil;
+  edit.title='Edit';
+  edit.setAttribute('aria-label','Edit '+t.text);
+  edit.onclick=()=>{
+   const v=prompt('Edit task',t.text);
+   if(v===null)return;
+   const name=v.trim();
+   if(!name||name===t.text)return;
+   if(name.length>200){alert('Please use 200 characters or fewer.');return;}
+   update(x=>{
+    record(x,'Edited',t.text+' → '+name);
+    current(x)[i].text=name;
+   });
+   render();
+  };
+  const b=document.createElement('button');
+  b.className='del iconbtn';
+  b.innerHTML=trash;
+  b.title='Delete';
+  b.setAttribute('aria-label','Delete '+t.text);
+  b.onclick=()=>{
+   if(!confirm('Delete this task?'))return;
+   update(x=>{
+    record(x,'Deleted',t.text+' / '+(t.done?'Completed':'Incomplete'));
+    current(x).splice(i,1);
+   });
+   render();
+  };
+  r.append(c,s,edit,b);
+  $('tasks').append(r);
+ });
+ renderBuild();
+ showActivity();
 }
-record('Edited',t.text+' → '+name);
-t.text=name;
-persist();
-render();
-};
-
-const b=document.createElement('button');
-b.className='del iconbtn';
-b.innerHTML=trash;
-b.title='Delete';
-b.setAttribute('aria-label','Delete '+t.text);
-
-b.onclick=()=>{
-if(!confirm('Delete this task?'))return;
-record('Deleted',t.text+' / '+(t.done?'Completed':'Incomplete'));
-a.splice(i,1);
-persist();
-render();
-};
-
-r.append(c,s,edit,b);
-$('tasks').append(r);
-});
-
-$('grid').replaceChildren();
-
-const dates=Object.keys(data.logs).filter(d=>
-number(d)>=1&&number(d)<=100&&data.logs[d].trim());
-
-$('buildcount').textContent=dates.length+' of 100 days';
-
-for(let i=1;i<=100;i++){
-const c=document.createElement('div');
-c.className='cell'+(dates.some(d=>number(d)===i)?' filled':'');
-c.title='Day '+i;
-$('grid').append(c);
+let buildDay='',original='';
+function dirty(){return $('log').value!==original;}
+function discardOK(){
+ return !dirty()||confirm('Discard unsaved Daily Build changes? / 未保存の変更を破棄しますか？');
 }
-
-$('history').replaceChildren();
-
-Object.keys(data.logs).sort().reverse().forEach(d=>{
-const p=document.createElement('p');
-p.textContent=d+' — '+data.logs[d];
-$('history').append(p);
-});
-
-showActivity();
+function loadBuild(d){
+ if(!validDate(d))return;
+ buildDay=d;
+ $('builddate').value=d;
+ original=data.logs[d]||'';
+ $('log').value=original;
+ $('movebox').hidden=true;
+ $('buildstatus').textContent='';
+ buildControls();
 }
-
-function change(){
-if(!$('date').value)return;
-$('log').value=data.logs[$('date').value]||'';
-render();
+function buildControls(){
+ const n=number(buildDay);
+ $('buildtarget').textContent='Saving to / 保存対象: '+buildDay+
+ (n>=1&&n<=100?' · DAY '+String(n).padStart(3,'0'):'')+
+ (original?' · Saved / 保存済み':' · No entry / 未登録');
+ $('move').disabled=blocked||!original||dirty();
+ $('deletebuild').disabled=blocked||!original||dirty();
+ $('save').disabled=blocked;
+ if(dirty())$('movebox').hidden=true;
 }
-
+function chooseBuild(d){
+ if(!validDate(d)||!discardOK()){
+  $('builddate').value=buildDay;return;
+ }
+ loadBuild(d);
+}
+function renderBuild(){
+ $('grid').replaceChildren();
+ const dates=Object.keys(data.logs).filter(d=>
+ number(d)>=1&&number(d)<=100&&data.logs[d].trim());
+ $('buildcount').textContent=dates.length+' of 100 days';
+ for(let i=1;i<=100;i++){
+  const c=document.createElement('div');
+  c.className='cell'+(dates.some(d=>number(d)===i)?' filled':'');
+  c.title='Day '+i;
+  $('grid').append(c);
+ }
+ $('history').replaceChildren();
+ Object.keys(data.logs).sort().reverse().forEach(d=>{
+  const p=document.createElement('p');
+  p.textContent=d+' — '+data.logs[d];
+  const b=document.createElement('button');
+  b.className='del';
+  b.textContent='Edit';
+  b.setAttribute('aria-label','Edit Daily Build '+d);
+  b.onclick=()=>{
+   chooseBuild(d);
+   if(buildDay===d)$('builddate').scrollIntoView({block:'center'});
+  };
+  $('history').append(p,b);
+ });
+ buildControls();
+}
 $('date').value=today();
-$('date').onchange=change;
-
+$('date').onchange=()=>{
+ if(!$('date').value){$('date').value=today();}
+ render();
+};
+$('builddate').onchange=()=>chooseBuild($('builddate').value);
+$('log').oninput=buildControls;
 $('add').onsubmit=e=>{
-e.preventDefault();
-const t=$('task').value.trim();
-if(t){
-current().push({text:t,done:false});
-record('Added',t);
-$('task').value='';
-persist();
-render();
-}
+ e.preventDefault();
+ const t=$('task').value.trim();
+ if(t&&update(x=>{
+  current(x).push({text:t,done:false});
+  record(x,'Added',t);
+ })){$('task').value='';render();}
 };
-
 $('save').onclick=()=>{
-const d=$('date').value;
-const v=$('log').value.trim();
-const old=data.logs[d]||'';
-
-if(v!==old){
-record('Build updated',JSON.stringify({before:old,after:v}));
-}
-
-if(v)data.logs[d]=v;
-else delete data.logs[d];
-
-persist();
-render();
+ const d=buildDay,v=$('log').value,old=data.logs[d]||'';
+ if(!validDate(d)||$('builddate').value!==d)return;
+ if(!v.trim()){
+  $('buildstatus').textContent='Empty entry. Use Delete to remove a saved entry.';return;
+ }
+ if(v===old){$('buildstatus').textContent='Already saved: '+d;return;}
+ if(!confirm('Save Daily Build to '+d+'?'+
+ (old?' This updates the existing entry.':'')))return;
+ if(update(x=>{
+  x.logs[d]=v;
+  record(x,'Build updated',JSON.stringify({before:old,after:v}),d);
+ })){
+  loadBuild(d);render();
+  $('buildstatus').textContent='Saved: '+d;
+ }
 };
-
+$('move').onclick=()=>{
+ if(dirty()||!original)return;
+ $('moveto').value=buildDay;
+ $('movebox').hidden=false;
+};
+$('cancelmove').onclick=()=>{$('movebox').hidden=true;};
+$('confirmmove').onclick=()=>{
+ const from=buildDay,to=$('moveto').value;
+ if(dirty()||!original||!validDate(to)||to===from){
+  $('buildstatus').textContent='Select a different valid destination date.';return;
+ }
+ if(Object.prototype.hasOwnProperty.call(data.logs,to)){
+  $('buildstatus').textContent='Destination already has an entry. Nothing moved.';return;
+ }
+ if(!confirm('Move Daily Build from '+from+' to '+to+'? No existing entry will be overwritten.'))return;
+ if(update(x=>{
+  x.logs[to]=x.logs[from];
+  delete x.logs[from];
+  record(x,'Build moved',JSON.stringify({from,to}),to);
+ })){
+  loadBuild(to);render();
+  $('buildstatus').textContent='Moved: '+from+' → '+to;
+ }
+};
+$('deletebuild').onclick=()=>{
+ const d=buildDay,old=data.logs[d]||'';
+ if(dirty()||!old)return;
+ if(!confirm('Delete Daily Build for '+d+'? The original text will remain in Activity Log.'))return;
+ if(update(x=>{
+  delete x.logs[d];
+  record(x,'Build deleted',JSON.stringify({before:old,after:''}),d);
+ })){
+  loadBuild(d);render();
+  $('buildstatus').textContent='Deleted: '+d;
+ }
+};
 $('export').onclick=()=>{
-record('Backup exported','Export requested');
-persist();
-showActivity();
-
-const u=URL.createObjectURL(
-new Blob([JSON.stringify(data,null,2)],{
-type:'application/json'
-}));
-
-const a=document.createElement('a');
-a.href=u;
-a.download='life-os-backup.json';
-a.click();
-
-setTimeout(()=>URL.revokeObjectURL(u),1000);
+ if(!update(x=>record(x,'Backup exported','Export requested')))return;
+ showActivity();
+ const u=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+ const a=document.createElement('a');
+ a.href=u;
+ a.download='life-os-backup.json';
+ a.click();
+ setTimeout(()=>URL.revokeObjectURL(u),1000);
 };
-
 $('import').onchange=async e=>{
-try{
-const x=JSON.parse(await e.target.files[0].text());
-if(!valid(x))throw Error();
-
-if(confirm('Restore this backup? Your current tasks and builds will be replaced.')){
-const previous=events().slice();
-data=x;
-
-const merged=[...previous,...events()];
-
-data.activity=Array.from(
-new Map(merged.map(e=>[JSON.stringify(e),e])).values()
-).sort((a,b)=>a.at.localeCompare(b.at));
-
-record('Backup restored','Tasks and builds restored from backup');
-persist();
-change();
-}
-}catch(err){
-$('status').textContent='Unable to restore backup.';
-}
-e.target.value='';
+ try{
+  const file=e.target.files[0];
+  if(!file)return;
+  const x=JSON.parse(await file.text());
+  if(!valid(x))throw Error();
+  if(!discardOK())return;
+  if(confirm('Restore this backup? Your current tasks and builds will be replaced.')){
+   const merged=[...(data.activity||[]),...(x.activity||[])];
+   x.activity=Array.from(new Map(merged.map(e=>[JSON.stringify(e),e])).values())
+   .sort((a,b)=>a.at.localeCompare(b.at));
+   record(x,'Backup restored','Tasks and builds restored from backup');
+   if(persist(x)){loadBuild(buildDay);render();}
+  }
+ }catch(err){$('status').textContent='Unable to restore backup.';}
+ finally{e.target.value='';}
 };
-
-record('Opened','LIFE OS v1.1.3');
-persist();
-change();
+loadBuild(today());
+if(!blocked)update(x=>record(x,'Opened','LIFE OS v1.1.4'));
+render();
 </script>
 </body>
 </html>
