@@ -44,12 +44,55 @@ button:focus-visible{outline:3px solid white}
 .build-actions{display:flex;gap:9px;flex-wrap:wrap;margin:10px 0}
 #movebox{margin:12px 0}
 button:disabled{opacity:.45;cursor:default}
+[hidden]{display:none!important}
+#cloud{overflow-wrap:anywhere}
+#cloud input{display:block;width:100%;max-width:100%;margin:6px 0 10px}
+#cloud p{margin:8px 0}
+#syncstatus,#lastsync{font-size:13px}
+#conflictbox{border:1px solid #b18c54;border-radius:9px;padding:12px;margin:12px 0}
+#bulktext{min-height:90px}
+#bulkbox{margin-top:12px}
+#bulkstatus{font-size:13px}
+#recoverylist{max-width:100%;width:100%;padding:10px;border-radius:9px;background:#0c1421;color:white;border:1px solid #38516d}
 </style>
 </head>
 <body>
 <main>
 <h1>LIFE OS</h1>
-<small>PERSONAL OPERATING SYSTEM · v1.1.4</small>
+<small>PERSONAL OPERATING SYSTEM · v1.2.0</small>
+<section id="cloud">
+<h2>Cloud Sync / クラウド同期</h2>
+<p id="syncstatus" role="status">Connecting… / 接続中…</p>
+<form id="authform">
+<label for="email">Email / メールアドレス</label>
+<input id="email" type="email" autocomplete="email" placeholder="name@example.com" required>
+<label for="password">Password / パスワード</label>
+<input id="password" type="password" autocomplete="current-password" required minlength="6" placeholder="At least 6 characters / 6文字以上">
+<div class="build-actions">
+<button id="signin" type="submit" disabled>Sign in / ログイン</button>
+<button id="signup" type="button" class="del" disabled>Create account / 新規登録</button>
+<button id="resetpass" type="button" class="del" disabled>Reset password / 再設定</button>
+</div>
+<small>Sync is optional. Your records stay on this device until you choose to import them into your account. / 同期は任意です。アカウントへの取り込みを選択するまで、記録は端末内に保持されます。</small>
+</form>
+<div id="accountpanel" hidden>
+<p id="accountemail"></p>
+<div class="build-actions">
+<button id="syncnow" type="button">Sync now / 今すぐ同期</button>
+<button id="signout" type="button" class="del">Sign out / ログアウト</button>
+</div>
+<p id="lastsync"></p>
+</div>
+<div id="conflictbox" hidden>
+<p id="conflictlist"></p>
+<small>Choose which version to keep for conflicting records only. Both versions are saved locally before resolution. / 競合した記録のみ、残す版を選択します。解決前に両方を端末内に保護します。</small>
+<div class="build-actions">
+<button id="keepdevice" type="button">Keep device / 端末の版</button>
+<button id="keepcloud" type="button" class="del">Keep cloud / クラウドの版</button>
+</div>
+</div>
+</section>
+<div id="appdata" hidden>
 <section>
 <label for="date">記録日 / Date</label>
 <input type="date" id="date">
@@ -65,6 +108,16 @@ button:disabled{opacity:.45;cursor:default}
 <input id="task" placeholder="Add a task…" required maxlength="200">
 <button>Add</button>
 </form>
+<button id="bulkopen" class="del" type="button">Add multiple tasks / 一括登録</button>
+<div id="bulkbox" hidden>
+<label for="bulktext">One task per line / 1行に1件</label>
+<textarea id="bulktext" placeholder="Read a book&#10;Study English"></textarea>
+<div class="build-actions">
+<button id="bulkadd" type="button">Add all / 一括追加</button>
+<button id="bulkcancel" class="del" type="button">Cancel / キャンセル</button>
+</div>
+<p id="bulkstatus" role="status"></p>
+</div>
 </section>
 <section>
 <h2>100 Days of Building</h2>
@@ -104,9 +157,15 @@ button:disabled{opacity:.45;cursor:default}
 <label for="import">Restore Backup (replaces current data)</label>
 <input type="file" id="import" accept="application/json,.json">
 </p>
+<div id="recoverybox" hidden>
+<label for="recoverylist">Recovery copies / 復旧用コピー</label>
+<select id="recoverylist"></select>
+<div class="build-actions"><button id="exportrecovery" type="button" class="del">Export recovery / 復旧用JSON</button></div>
+</div>
 <p id="status" role="status"></p>
-<small>Your data is stored locally. Export backups regularly to keep your records safe.</small>
+<small>Your data is stored locally. Signed-in accounts sync to their own cloud storage. Export backups regularly to keep your records safe.</small>
 </section>
+</div>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -155,14 +214,18 @@ function showActivity(){
 }
 function persist(next){
  try{
-  if(blocked)throw Error('Saved data is unavailable. No changes written.');
-  if(localStorage.getItem(key)!==storedRaw)
-   throw Error('Data changed in another window. Reopen LIFE OS before saving.');
-  const raw=JSON.stringify(next);
-  localStorage.setItem(key,raw);
-  storedRaw=raw;
-  data=next;
-  $('status').textContent='All changes saved';
+  healthCheck();
+  if(scope){
+   saveAccount(next);
+   syncText(navigator.onLine?'Saved locally · pending sync / 同期待ち':'Offline · saved on this device / オフライン・端末内保存済み');
+   scheduleSync();
+  }else{
+   const raw=JSON.stringify(next);
+   localStorage.setItem(key,raw);
+   storedRaw=raw;
+   data=next;
+  }
+  $('status').textContent='All changes saved locally';
   return true;
  }catch(e){
   $('status').textContent='Unable to save. '+e.message;
@@ -186,19 +249,19 @@ function validDate(d){
  return /^\d{4}-\d{2}-\d{2}$/.test(d)&&
  Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
 }
-function current(x=data){
+function current(x=data,create=true){
  const d=$('date').value;
- return x.days[d]??(x.days[d]=[
- 'Health & Fitness','Work & Career','Learning',
- 'Personal Projects','Plan for Tomorrow'
- ].map(text=>({text,done:false})));
+ if(x.days[d])return x.days[d];
+ const defaults=['Health & Fitness','Work & Career','Learning',
+ 'Personal Projects','Plan for Tomorrow'].map(text=>({text,done:false}));
+ return create?(x.days[d]=defaults):defaults;
 }
 const pencil='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16 4a2.8 2.8 0 0 1 4 4L9 19l-5 1 1-5Z"/></svg>';
 const trash='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V3h8v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>';
 function render(){
  const d=$('date').value;
  const n=number(d);
- const a=current();
+ const a=current(data,false);
  $('day').textContent=n>=1&&n<=100?
  'DAY '+String(n).padStart(3,'0'):'Outside the challenge period';
  const done=a.filter(t=>t.done).length;
@@ -333,6 +396,20 @@ $('add').onsubmit=e=>{
   record(x,'Added',t);
  })){$('task').value='';render();}
 };
+$('bulkopen').onclick=()=>{$('bulkbox').hidden=!$('bulkbox').hidden;};
+$('bulkcancel').onclick=()=>{$('bulkbox').hidden=true;};
+$('bulkadd').onclick=()=>{
+ const items=$('bulktext').value.split(/\r?\n/).map(t=>t.trim()).filter(Boolean);
+ if(!items.length||items.some(t=>t.length>200)){
+  $('bulkstatus').textContent='Enter non-empty tasks of up to 200 characters each. / 各200文字以内で入力してください。';return;
+ }
+ if(update(x=>{
+  for(const t of items){current(x).push({text:t,done:false});record(x,'Added',t);}
+ })){
+  $('bulktext').value='';$('bulkstatus').textContent=items.length+' tasks added / '+items.length+'件追加';
+  $('bulkbox').hidden=true;render();
+ }
+};
 $('save').onclick=()=>{
  const d=buildDay,v=$('log').value,old=data.logs[d]||'';
  if(!validDate(d)||$('builddate').value!==d)return;
@@ -340,6 +417,7 @@ $('save').onclick=()=>{
   $('buildstatus').textContent='Empty entry. Use Delete to remove a saved entry.';return;
  }
  if(v===old){$('buildstatus').textContent='Already saved: '+d;return;}
+ if(original!==old&&!confirm('The cloud entry changed after editing began. Save your draft over the current version? The previous text will remain in Activity Log. / 編集開始後にクラウドの内容が変更されました。現在の記録を下書きで更新しますか？'))return;
  if(!confirm('Save Daily Build to '+d+'?'+
  (old?' This updates the existing entry.':'')))return;
  if(update(x=>{
@@ -392,30 +470,385 @@ $('export').onclick=()=>{
  const u=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
  const a=document.createElement('a');
  a.href=u;
- a.download='life-os-backup.json';
+ const dt=new Date(),pad=n=>String(n).padStart(2,'0');
+ a.download='life-os-backup-'+today()+'-'+pad(dt.getHours())+pad(dt.getMinutes())+pad(dt.getSeconds())+'.json';
  a.click();
  setTimeout(()=>URL.revokeObjectURL(u),1000);
 };
 $('import').onchange=async e=>{
+ const importScope=scope,importEpoch=epoch;
  try{
   const file=e.target.files[0];
   if(!file)return;
   const x=JSON.parse(await file.text());
+  if(scope!==importScope||epoch!==importEpoch||locked)throw Error('Account changed.');
   if(!valid(x))throw Error();
   if(!discardOK())return;
   if(confirm('Restore this backup? Your current tasks and builds will be replaced.')){
    const merged=[...(data.activity||[]),...(x.activity||[])];
    x.activity=Array.from(new Map(merged.map(e=>[JSON.stringify(e),e])).values())
    .sort((a,b)=>a.at.localeCompare(b.at));
+   archiveRecovery(data,'before backup restore');
    record(x,'Backup restored','Tasks and builds restored from backup');
    if(persist(x)){loadBuild(buildDay);render();}
   }
  }catch(err){$('status').textContent='Unable to restore backup.';}
  finally{e.target.value='';}
 };
+// Local-first, UID-isolated cloud synchronization.
+const EMPTY=()=>({days:{},logs:{},activity:[]});
+const clone=x=>JSON.parse(JSON.stringify(x));
+const OWN=key+':owner', GUEST=key+':guest', accountKey=uid=>key+':account:'+uid;
+let ownerAtLoad='';
+try{ownerAtLoad=localStorage.getItem(OWN)||'';}catch(e){blocked=true;}
+let scope='',account=null,accountRaw=null,locked=!!ownerAtLoad,authReady=false;
+let auth=null,db=null,fs=null,authSdk=null,user=null,unsubscribe=null;
+let syncTimer=null,syncBusy=false,syncAgain=false,epoch=0,conflictRemote=null,closed=false;
+const same=(a,b)=>a===undefined||b===undefined?a===b:canonical(a)===canonical(b);
+function canonical(x){
+ if(x===null||typeof x!=='object')return JSON.stringify(x);
+ if(Array.isArray(x))return '['+x.map(canonical).join(',')+']';
+ return '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}';
+}
+function mergedEvents(a=[],b=[]){
+ return [...new Map([...a,...b].map(e=>[canonical(e),e])).values()].sort((a,b)=>a.at.localeCompare(b.at));
+}
+function pack(x){
+ const m=new Map();
+ for(const [k,v] of Object.entries(x.days))m.set('d_'+encodeURIComponent(k),v);
+ for(const [k,v] of Object.entries(x.logs))m.set('l_'+encodeURIComponent(k),v);
+ for(const e of x.activity||[]){
+  const k='a_'+new Date(e.at).toISOString().slice(0,10);
+  if(!m.has(k))m.set(k,[]);
+  m.get(k).push(e);
+ }
+ const extra=Object.fromEntries(Object.entries(x).filter(([k])=>!['days','logs','activity'].includes(k)));
+ if(Object.keys(extra).length)m.set('x_meta',extra);
+ return m;
+}
+function unpack(m){
+ const result=EMPTY();
+ for(const [k,v] of m){
+  if(k.startsWith('d_'))Object.defineProperty(result.days,decodeURIComponent(k.slice(2)),{value:v,writable:true,enumerable:true,configurable:true});
+  else if(k.startsWith('l_'))Object.defineProperty(result.logs,decodeURIComponent(k.slice(2)),{value:v,writable:true,enumerable:true,configurable:true});
+  else if(k.startsWith('a_'))result.activity.push(...v);
+  else if(k==='x_meta'){for(const [name,value] of Object.entries(v))if(!['days','logs','activity'].includes(name))Object.defineProperty(result,name,{value,writable:true,enumerable:true,configurable:true});}
+  else throw Error('Unknown cloud record');
+ }
+ result.activity.sort((a,b)=>a.at.localeCompare(b.at));
+ if(!valid(result))throw Error('Invalid cloud data; nothing replaced.');
+ return result;
+}
+function choose(m,k,v){if(v!==undefined)m.set(k,v);else m.delete(k);}
+function mergeStates(base,local,remote,preference=''){
+ const B=pack(base),L=pack(local),R=pack(remote),out=new Map(),conflicts=[];
+ for(const k of new Set([...B.keys(),...L.keys(),...R.keys()])){
+  const b=B.get(k),l=L.get(k),r=R.get(k);
+  let v;
+  if(same(l,r))v=l;
+  else if(k.startsWith('a_'))v=mergedEvents(l,r);
+  else if(same(l,b))v=r;
+  else if(same(r,b))v=l;
+  else{conflicts.push(k);v=preference==='cloud'?r:l;}
+  choose(out,k,v);
+ }
+ return {data:unpack(out),conflicts};
+}
+function syncText(message){$('syncstatus').textContent=message;}
+function displayLast(){ $('lastsync').textContent='Last synced / 最終同期: '+(account?.lastSync?new Date(account.lastSync).toLocaleString():'—'); }
+function showConflicts(remote,keys){
+ conflictRemote=remote;
+ $('conflictbox').hidden=false;
+ $('conflictlist').textContent=keys.map(k=>k.startsWith('d_')?'Tasks '+decodeURIComponent(k.slice(2)):k.startsWith('l_')?'Daily Build '+decodeURIComponent(k.slice(2)):'Other data').join(' / ');
+ syncText('Conflict: both devices changed the same record. / 同じ記録が両端末で変更されました。');
+}
+function clearConflicts(){conflictRemote=null;$('conflictbox').hidden=true;}
+function healthCheck(){
+ if(blocked||locked||closed)throw Error('Data is locked. Reopen LIFE OS before saving.');
+ if((localStorage.getItem(OWN)||'')!==scope||localStorage.getItem(key)!==storedRaw)throw Error('Another window changed storage. Reopen LIFE OS before saving.');
+ if(scope&&localStorage.getItem(accountKey(scope))!==accountRaw)throw Error('Account data changed in another window. Reopen LIFE OS.');
+}
+function saveAccount(next,nextBase=account.base,last=account.lastSync){
+ healthCheck();
+ if(!valid(next)||!valid(nextBase))throw Error('Invalid data');
+ const envelope={data:next,base:nextBase,lastSync:last||null};
+ const raw=JSON.stringify(next),encoded=JSON.stringify(envelope),oldAccount=accountRaw;
+ // The account envelope contains both unsynced data and its cloud baseline.
+ localStorage.setItem(accountKey(scope),encoded);
+ try{localStorage.setItem(key,raw);}
+ catch(err){
+  if(oldAccount===null)localStorage.removeItem(accountKey(scope));
+  else localStorage.setItem(accountKey(scope),oldAccount);
+  throw err;
+ }
+ accountRaw=encoded;account=envelope;storedRaw=raw;data=next;
+ displayLast();
+}
+function activate(nextScope,next,envelope=null){
+ if(closed||localStorage.getItem(key)!==storedRaw)throw Error('Storage changed in another window. Reopen before switching accounts.');
+ const raw=JSON.stringify(next);
+ // Save the account cache before switching the visible compatibility key.
+ if(nextScope){
+  const encoded=JSON.stringify(envelope);
+  localStorage.setItem(accountKey(nextScope),encoded);
+  accountRaw=encoded;
+ }else accountRaw=null;
+ const previousOwner=localStorage.getItem(OWN);
+ try{localStorage.setItem(OWN,nextScope);localStorage.setItem(key,raw);}
+ catch(e){if(previousOwner===null)localStorage.removeItem(OWN);else localStorage.setItem(OWN,previousOwner);throw e;}
+ scope=nextScope;account=envelope;storedRaw=raw;data=next;locked=false;
+ $('appdata').hidden=false;
+ loadBuild(validDate(buildDay)?buildDay:today());render();displayLast();showRecovery();
+}
+function refreshFromCloud(){
+ if(!dirty())loadBuild(buildDay);
+ else if((data.logs[buildDay]||'')!==original)$('buildstatus').textContent='Cloud version changed. Your unsaved draft is kept; review before saving. / クラウド側の内容が変更されました。編集中の下書きは保持しています。';
+ render();
+}
+function stateFromSnapshot(snap){
+ const m=new Map();
+ snap.forEach(d=>{
+  const v=d.data();
+  if(v.schema!==1||typeof v.value!=='string')throw Error('Unknown cloud record format; no changes written.');
+  m.set(d.id,JSON.parse(v.value));
+ });
+ return unpack(m);
+}
+function scheduleSync(delay=600){
+ if(!scope||!authReady||!user||locked||blocked||!fs)return;
+ if(syncBusy){syncAgain=true;return;}
+ clearTimeout(syncTimer);syncTimer=setTimeout(synchronize,delay);
+}
+async function synchronize(){
+ if(syncBusy||!scope||!user||locked||blocked||!fs)return;
+ if(!navigator.onLine){syncText('Offline · saved on this device / オフライン・端末内保存済み');return;}
+ syncBusy=true;syncAgain=false;
+ const generation=epoch,uid=scope;
+ const alive=()=>generation===epoch&&scope===uid&&user?.uid===uid&&!locked&&!blocked;
+ try{
+  healthCheck();syncText('Syncing… / 同期中…');
+  const collection=fs.collection(db,'users',uid,'life-os');
+  const snap=await fs.getDocsFromServer(collection);
+  if(!alive())return;
+  const remote=stateFromSnapshot(snap),before=clone(data),base=clone(account.base);
+  const plan=mergeStates(base,before,remote);
+  if(plan.conflicts.length){showConflicts(remote,plan.conflicts);return;}
+  clearConflicts();
+  const R=pack(remote),M=pack(plan.data),changes=[];
+  for(const k of new Set([...R.keys(),...M.keys()])){
+   if(!same(R.get(k),M.get(k)))changes.push(k);
+  }
+  if(changes.length){
+   const enc=new TextEncoder();
+   const bytes=changes.reduce((sum,k)=>{
+    const v=M.get(k);
+    if(enc.encode(k).length>1400)throw Error('Record identifier too long.');
+    const n=v===undefined?0:enc.encode(JSON.stringify(v)).length;
+    if(n>900000)throw Error('A cloud record is too large. Local data is preserved.');
+    return sum+n;
+   },0);
+   if(changes.length>450||bytes>8000000)throw Error('Too many changes for one safe transaction. Local data is preserved.');
+   await fs.runTransaction(db,async tx=>{
+    if(!alive())throw Error('Account changed.');
+    const refs=changes.map(k=>fs.doc(collection,k));
+    const docs=await Promise.all(refs.map(r=>tx.get(r)));
+    if(!alive())throw Error('Account changed.');
+    for(let i=0;i<changes.length;i++){
+     const doc=docs[i],v=doc.exists()?JSON.parse(doc.data().value):undefined;
+     if(!same(v,R.get(changes[i])))throw Error('REMOTE_CHANGED');
+    }
+    for(let i=0;i<changes.length;i++){
+     const v=M.get(changes[i]);
+     if(v===undefined)tx.delete(refs[i]);
+     else tx.set(refs[i],{schema:1,value:JSON.stringify(v),updatedAt:fs.serverTimestamp()});
+    }
+   });
+  }
+  if(!alive())return;
+  // Edits made while a transaction was running remain local. If they overlap
+  // cloud changes, retain their old baseline so the next pass detects conflict.
+  const B=pack(base),L=pack(before),C=pack(data),S=pack(plan.data),next=new Map(),nextBase=new Map();
+  for(const k of new Set([...B.keys(),...L.keys(),...C.keys(),...S.keys()])){
+   const b=B.get(k),l=L.get(k),c=C.get(k),s=S.get(k);
+   if(same(c,l)){choose(next,k,s);choose(nextBase,k,s);}
+   else if(k.startsWith('a_')){choose(next,k,mergedEvents(c,s));choose(nextBase,k,s);}
+   else if(same(s,l)||same(s,b)){choose(next,k,c);choose(nextBase,k,s);}
+   else{choose(next,k,c);choose(nextBase,k,b);}
+  }
+  const fresh=unpack(next),baseline=unpack(nextBase);
+  const changed=!same(data,fresh);
+  saveAccount(fresh,baseline,new Date().toISOString());
+  if(changed)refreshFromCloud();
+  if(!same(fresh,baseline)){syncText('Saved locally · pending sync / 同期待ち');syncAgain=true;}
+  else syncText('Synced / 同期済み');
+ }catch(e){
+  if(!alive())return;
+  if(e.message==='REMOTE_CHANGED'){syncText('Cloud changed · checking again / 再確認中');syncAgain=true;}
+  else syncText((navigator.onLine?'Sync paused / 同期保留: ':'Offline / オフライン: ')+(e.code||e.message)+' — local data kept / 端末内データ保持');
+ }finally{
+  syncBusy=false;
+  if(syncAgain&&scope&&!locked&&!blocked)scheduleSync(500);
+ }
+}
+function archiveRecovery(snapshot,reason,recoveryScope=scope){
+ const name=key+':recovery:'+recoveryScope+':'+Date.now()+':'+Math.random().toString(36).slice(2);
+ localStorage.setItem(name,JSON.stringify({reason,date:new Date().toISOString(),data:snapshot}));
+ if(recoveryScope===scope)showRecovery();
+}
+function showRecovery(){
+ const select=$('recoverylist');select.replaceChildren();
+ const prefix=key+':recovery:'+scope+':';
+ const entries=[];
+ for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k?.startsWith(prefix))entries.push(k);}
+ for(const k of entries.sort().reverse()){
+  try{const v=JSON.parse(localStorage.getItem(k));const opt=document.createElement('option');opt.value=k;opt.textContent=new Date(v.date).toLocaleString()+' · '+v.reason;select.append(opt);}catch(e){}
+ }
+ $('recoverybox').hidden=!entries.length;
+}
+$('exportrecovery').onclick=()=>{
+ try{healthCheck();const k=$('recoverylist').value;if(!k.startsWith(key+':recovery:'+scope+':'))return;const v=JSON.parse(localStorage.getItem(k));if(!valid(v.data))throw Error('Invalid recovery copy');
+ const url=URL.createObjectURL(new Blob([JSON.stringify(v.data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='life-os-recovery-'+v.date.replace(/[:.]/g,'-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ }catch(e){$('status').textContent='Recovery export failed: '+e.message;}
+};
+function resolveConflicts(pref){
+ if(!conflictRemote||!account||syncBusy)return;
+ try{
+  const remote=conflictRemote,plan=mergeStates(account.base,data,remote,pref);
+  if(!confirm((pref==='device'?'Keep the device version':'Keep the cloud version')+' for all listed conflicting records? A recovery copy will be kept. / 競合した記録の選択を確定しますか？'))return;
+  archiveRecovery(data,'before conflict resolution');
+  archiveRecovery(remote,'cloud conflict version');
+  saveAccount(plan.data,remote,account.lastSync);
+  clearConflicts();refreshFromCloud();scheduleSync(0);
+ }catch(e){syncText('Resolution not saved / 競合解決未保存: '+e.message);}
+}
+$('keepdevice').onclick=()=>resolveConflicts('device');
+$('keepcloud').onclick=()=>resolveConflicts('cloud');
+$('syncnow').onclick=()=>scheduleSync(0);
+function setAuthUi(){
+ const signed=!!user;
+ $('authform').hidden=signed;$('accountpanel').hidden=!signed;
+ $('accountemail').textContent=user?.email||'';
+ $('syncnow').disabled=!signed||locked;
+ $('signout').disabled=!authReady;
+ $('signin').disabled=!authReady;$('signup').disabled=!authReady;$('resetpass').disabled=!authReady;
+}
+function readGuest(){
+ const raw=localStorage.getItem(GUEST);
+ if(raw===null)return EMPTY();
+ const obj=JSON.parse(raw);if(!valid(obj))throw Error('Guest backup is invalid. Nothing changed.');
+ return obj;
+}
+async function switchUser(nextUser){
+ const token=++epoch;clearTimeout(syncTimer);unsubscribe?.();unsubscribe=null;
+ clearConflicts();user=nextUser;authReady=true;setAuthUi();
+ try{
+  if(blocked||closed)throw Error('Local data is unavailable; export or recover it before migrating.');
+  if(nextUser){
+   const uid=nextUser.uid,raw=localStorage.getItem(accountKey(uid));
+   if(raw===null&&ownerAtLoad===uid&&locked)throw Error('Account cache missing. Existing storage was not changed.');
+   let envelope,migrated=false;
+   if(raw!==null){
+    envelope=JSON.parse(raw);
+    if(!valid(envelope.data)||!valid(envelope.base))throw Error('Account cache invalid; no data changed.');
+    // Preserve device-only data separately, never attach it to another account automatically.
+    if(!scope&&!locked&&localStorage.getItem(key)===storedRaw)
+     localStorage.setItem(GUEST,JSON.stringify(data));
+   }else{
+    let candidate=EMPTY();
+    // The original guest data is migrated only after explicit confirmation.
+    const guest=!scope&&!locked&&(localStorage.getItem(OWN)||'')===''?clone(data):readGuest();
+    const hasRecords=Object.keys(guest.days).length||Object.keys(guest.logs).length||(guest.activity||[]).some(e=>e.type!=='Opened');
+    if(hasRecords&&confirm('Import this device’s existing records into '+nextUser.email+'? / この端末の既存データをこのアカウントへ取り込みますか？')){
+     archiveRecovery(guest,'legacy migration',uid);candidate=guest;migrated=true;
+    }else if(!scope&&!locked)localStorage.setItem(GUEST,JSON.stringify(guest));
+    envelope={data:candidate,base:EMPTY(),lastSync:null};
+   }
+   if(token!==epoch)return;
+   activate(uid,envelope.data,envelope);
+   if(migrated)localStorage.setItem(GUEST,JSON.stringify(EMPTY()));
+   setAuthUi();
+   syncText('Signed in · checking cloud / ログイン済み・同期確認中');
+   const col=fs.collection(db,'users',uid,'life-os');
+   unsubscribe=fs.onSnapshot(col,{includeMetadataChanges:true},s=>{
+    if(token===epoch&&!s.metadata.fromCache&&!s.metadata.hasPendingWrites)scheduleSync(800);
+   },e=>{if(token===epoch)syncText('Cloud connection / クラウド接続: '+(e.code||e.message));});
+   scheduleSync(0);
+  }else{
+   if(scope||ownerAtLoad||locked){
+    activate('',readGuest());
+   }else{
+    locked=false;$('appdata').hidden=false;
+   }
+   setAuthUi();syncText('Device only / 端末内保存のみ');
+  }
+ }catch(e){
+  locked=true;$('appdata').hidden=true;setAuthUi();
+  syncText('Account storage paused / アカウント保存保留: '+e.message);
+ }
+}
+function authError(e){syncText('Authentication / 認証: '+(e.code||e.message));}
+$('authform').onsubmit=async e=>{
+ e.preventDefault();if(!authReady||!auth||blocked||closed||(!locked&&!discardOK()))return;
+ try{await authSdk.signInWithEmailAndPassword(auth,$('email').value.trim(),$('password').value);}
+ catch(e){authError(e);}finally{$('password').value='';}
+};
+$('signup').onclick=async()=>{
+ if(!authReady||!auth||blocked||closed||!$('authform').reportValidity()||(!locked&&!discardOK()))return;
+ const email=$('email').value.trim();
+ if(!confirm('Create account for '+email+'? / アカウントを作成しますか？'))return;
+ try{await authSdk.createUserWithEmailAndPassword(auth,email,$('password').value);}
+ catch(e){authError(e);}finally{$('password').value='';}
+};
+$('resetpass').onclick=async()=>{
+ if(!authReady||!auth||!$('email').reportValidity())return;
+ try{await authSdk.sendPasswordResetEmail(auth,$('email').value.trim());syncText('If the account exists, a reset email has been requested. / 該当アカウントがあれば再設定メールが送信されます。');}
+ catch(e){authError(e);}
+};
+$('signout').onclick=async()=>{
+ if(!authReady||!auth||!discardOK())return;
+ if(!confirm('Sign out? Unsynced records stay in this account’s device cache. / ログアウトしますか？ 未同期の記録はこのアカウントの端末内に保持されます。'))return;
+ try{await authSdk.signOut(auth);}catch(e){authError(e);}
+};
+window.addEventListener('online',()=>scheduleSync(0));
+window.addEventListener('offline',()=>{if(scope)syncText('Offline · saved on this device / オフライン・端末内保存済み');});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleSync(0);});
+window.addEventListener('storage',e=>{
+ if([key,OWN,scope&&accountKey(scope)].includes(e.key)){
+  closed=true;clearTimeout(syncTimer);unsubscribe?.();
+  $('status').textContent='Another window changed LIFE OS. Reopen before editing. / 別画面で更新されました。再起動してください。';
+  syncText($('status').textContent);
+ }
+});
+setInterval(()=>scheduleSync(0),30000);
+async function initCloud(){
+ try{
+  const sdk='https://www.gstatic.com/firebasejs/10.14.1/';
+  const [appSdk,a,f]=await Promise.all([import(sdk+'firebase-app.js'),import(sdk+'firebase-auth.js'),import(sdk+'firebase-firestore.js')]);
+  authSdk=a;fs=f;
+  const app=appSdk.initializeApp({
+   apiKey:'AIzaSyDKeizOkjHlc16chac0gHxiUG8nMgMGSkQ',
+   authDomain:'life-os-ae370.firebaseapp.com',
+   projectId:'life-os-ae370',
+   storageBucket:'life-os-ae370.firebasestorage.app',
+   messagingSenderId:'811078689154',
+   appId:'1:811078689154:web:4d41f181b81b3cdd422f9b6'
+  });
+  auth=a.getAuth(app);db=f.getFirestore(app);
+  await a.setPersistence(auth,a.browserLocalPersistence);
+  a.onAuthStateChanged(auth,switchUser,authError);
+ }catch(e){
+  syncText('Cloud unavailable · local records kept / クラウド未接続・端末内データ保持');
+ }
+}
+
+if(locked){data=EMPTY();$('appdata').hidden=true;}
+else {$('appdata').hidden=false;}
 loadBuild(today());
-if(!blocked)update(x=>record(x,'Opened','LIFE OS v1.1.4'));
+if(!blocked&&!locked)update(x=>record(x,'Opened','LIFE OS v1.2.0'));
 render();
+if(!blocked&&!locked)showRecovery();
+setAuthUi();
+initCloud();
 </script>
 </body>
 </html>
