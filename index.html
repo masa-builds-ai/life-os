@@ -54,12 +54,23 @@ button:disabled{opacity:.45;cursor:default}
 #bulkbox{margin-top:12px}
 #bulkstatus{font-size:13px}
 #recoverylist{max-width:100%;width:100%;padding:10px;border-radius:9px;background:#0c1421;color:white;border:1px solid #38516d}
+#quicknav{display:flex;gap:9px;margin-top:12px;flex-wrap:wrap}
+#quicknav button{flex:1;min-height:44px}
+#buildranges{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin:12px 0}
+#buildranges button{padding:10px 2px;font-size:12px;min-height:44px;background:transparent;color:#a9bdd5;white-space:nowrap}
+#buildranges button[aria-pressed=true]{background:#83b5ff;color:#0c1421}
+#history .entry{border-top:1px solid #38516d;padding:12px 0;white-space:normal}
+#history .entry p{white-space:pre-wrap;margin:10px 0}
+#history .entry-title{font-weight:bold;overflow-wrap:anywhere}
+#history .entry-actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:8px}
+#backtop{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:10;width:44px;height:44px;padding:0;font-size:24px;box-shadow:0 2px 8px #0005}
 </style>
 </head>
 <body>
 <main>
 <h1>LIFE OS</h1>
-<small>PERSONAL OPERATING SYSTEM · v1.2.0</small>
+<small>PERSONAL OPERATING SYSTEM · v1.2.1</small>
+<nav id="quicknav" aria-label="ページ内移動"><button type="button" id="jumpbuild">Daily Build ↓</button><button type="button" id="jumpbackup">Backup ↓</button></nav>
 <section id="cloud">
 <h2>Cloud Sync / クラウド同期</h2>
 <p id="syncstatus" role="status">Connecting… / 接続中…</p>
@@ -119,7 +130,7 @@ button:disabled{opacity:.45;cursor:default}
 <p id="bulkstatus" role="status"></p>
 </div>
 </section>
-<section>
+<section id="buildsection">
 <h2>100 Days of Building</h2>
 <p id="buildcount"></p>
 <div id="grid" class="grid"></div>
@@ -143,6 +154,7 @@ button:disabled{opacity:.45;cursor:default}
 </div>
 </div>
 <p id="buildstatus" role="status"></p>
+<div id="buildranges" role="group" aria-label="日誌の表示範囲"></div>
 <div id="history"></div>
 </section>
 <section>
@@ -150,7 +162,7 @@ button:disabled{opacity:.45;cursor:default}
 <small>All times are local</small>
 <div id="activity"></div>
 </section>
-<section>
+<section id="backupsection">
 <h2>Settings</h2>
 <button id="export">Export Backup</button>
 <p>
@@ -167,6 +179,7 @@ button:disabled{opacity:.45;cursor:default}
 </section>
 </div>
 </main>
+<button type="button" id="backtop" aria-label="最上部へ戻る" hidden>↑</button>
 <script>
 const $=id=>document.getElementById(id);
 const key='life-os-v1';
@@ -324,6 +337,15 @@ function render(){
  showActivity();
 }
 let buildDay='',original='';
+let historyRange=Math.max(0,Math.min(4,Math.floor((number(today())-1)/20)));
+const expandedHistory=new Set();
+$('jumpbuild').onclick=()=>$('buildsection').scrollIntoView({block:'start'});
+$('jumpbackup').onclick=()=>$('backupsection').scrollIntoView({block:'start'});
+$('backtop').onclick=()=>window.scrollTo({top:0,behavior:'smooth'});
+function updateBackTop(){ $('backtop').hidden=window.scrollY<300; }
+window.addEventListener('scroll',updateBackTop,{passive:true});
+updateBackTop();
+
 function dirty(){return $('log').value!==original;}
 function discardOK(){
  return !dirty()||confirm('Discard unsaved Daily Build changes? / 未保存の変更を破棄しますか？');
@@ -365,21 +387,37 @@ function renderBuild(){
   c.title='Day '+i;
   $('grid').append(c);
  }
- $('history').replaceChildren();
- Object.keys(data.logs).sort().reverse().forEach(d=>{
-  const p=document.createElement('p');
-  p.textContent=d+' — '+data.logs[d];
-  const b=document.createElement('button');
-  b.className='del';
-  b.textContent='Edit';
-  b.setAttribute('aria-label','Edit Daily Build '+d);
-  b.onclick=()=>{
-   chooseBuild(d);
-   if(buildDay===d)$('builddate').scrollIntoView({block:'center'});
-  };
-  $('history').append(p,b);
- });
+ renderHistory();
  buildControls();
+}
+function renderHistory(){
+ const ranges=$('buildranges');ranges.replaceChildren();
+ for(let i=0;i<5;i++){
+  const button=document.createElement('button');button.type='button';
+  button.textContent=(i*20+1)+'-'+(i*20+20);
+  button.setAttribute('aria-pressed',String(historyRange===i));
+  button.onclick=()=>{historyRange=i;renderHistory();};ranges.append(button);
+ }
+ const history=$('history');history.replaceChildren();
+ const dates=Object.keys(data.logs).sort().reverse().filter(d=>{
+  const n=number(d);return (n>=historyRange*20+1&&n<=historyRange*20+20)||(historyRange===0&&n<1)||(historyRange===4&&n>100);
+ });
+ if(!dates.length){const p=document.createElement('p');p.textContent='日誌はまだありません / No entries yet';history.append(p);}
+ dates.forEach(d=>{
+  const entry=document.createElement('div');entry.className='entry';
+  const title=document.createElement('div');title.className='entry-title';
+  const first=data.logs[d].split(/\r?\n/).find(line=>line.trim())||'';
+  title.textContent=first;
+  const date=document.createElement('small');date.textContent=d;
+  const p=document.createElement('p');p.textContent=d+' — '+data.logs[d];
+  const actions=document.createElement('div');actions.className='entry-actions';
+  const toggle=document.createElement('button');toggle.type='button';toggle.className='del';
+  function show(){const open=expandedHistory.has(d);p.hidden=!open;toggle.textContent=open?'閉じる −':'詳細を見る ＋';toggle.setAttribute('aria-expanded',String(open));}
+  toggle.onclick=()=>{if(expandedHistory.has(d))expandedHistory.delete(d);else expandedHistory.add(d);show();};show();
+  const edit=document.createElement('button');edit.type='button';edit.className='del';edit.textContent='Edit';edit.setAttribute('aria-label','Edit Daily Build '+d);
+  edit.onclick=()=>{chooseBuild(d);if(buildDay===d)$('builddate').scrollIntoView({block:'center'});};
+  actions.append(toggle,edit);entry.append(title,date,actions,p);history.append(entry);
+ });
 }
 $('date').value=today();
 $('date').onchange=()=>{
@@ -844,7 +882,7 @@ async function initCloud(){
 if(locked){data=EMPTY();$('appdata').hidden=true;}
 else {$('appdata').hidden=false;}
 loadBuild(today());
-if(!blocked&&!locked)update(x=>record(x,'Opened','LIFE OS v1.2.0'));
+if(!blocked&&!locked)update(x=>record(x,'Opened','LIFE OS v1.2.1'));
 render();
 if(!blocked&&!locked)showRecovery();
 setAuthUi();
